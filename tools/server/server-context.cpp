@@ -1171,11 +1171,17 @@ private:
         std::string stage;
         std::vector<std::string> stages;
         int64_t t_last_load_progress_ms = 0;
+        // the caller's own callback, if any, which may cancel the load by returning false
+        llama_progress_callback caller_cb = nullptr;
+        void *                  caller_cb_user_data = nullptr;
         load_progress_data(server_context_impl * ctx, const std::string & stage) : ctx(ctx), stage(stage) {}
     };
     static bool load_progress_callback(float progress, void * user_data) {
         auto * d = static_cast<load_progress_data *>(user_data);
         GGML_ASSERT(d);
+        if (d->caller_cb && !d->caller_cb(progress, d->caller_cb_user_data)) {
+            return false;
+        }
         // always emit the first and final sample; throttle the rest to one per 200ms
         {
             auto & t_last = d->t_last_load_progress_ms;
@@ -1208,6 +1214,16 @@ private:
         const bool is_resume = sleeping;
 
         params_base = params;
+
+        // keep the caller's progress callback, which ours replaces, and call it from ours;
+        // on a resume params_base already holds ours, whose data has gone
+        if (params_base.load_progress_callback != load_progress_callback) {
+            for (auto * d : { &load_progress_text, &load_progress_mmproj, &load_progress_spec }) {
+                d->caller_cb           = params_base.load_progress_callback;
+                d->caller_cb_user_data = params_base.load_progress_callback_user_data;
+            }
+        }
+
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
